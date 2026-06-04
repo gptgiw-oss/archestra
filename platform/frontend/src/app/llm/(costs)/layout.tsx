@@ -6,6 +6,7 @@ import { createContext, useContext, useMemo, useState } from "react";
 import { ExternalDocsLink } from "@/components/external-docs-link";
 import { PageLayout } from "@/components/page-layout";
 import { getFrontendDocsUrl } from "@/lib/docs/docs";
+import { useLimitUsageAlerts } from "@/lib/limits.query";
 
 const TABS = [
   { label: "Costs", href: "/llm/costs" },
@@ -64,6 +65,7 @@ export default function CostsLayout({
 }) {
   const pathname = usePathname();
   const [actionButton, setActionButton] = useState<React.ReactNode>(null);
+  useLimitUsageAlerts();
   const prometheusDocsUrl = getFrontendDocsUrl(
     "platform-deployment",
     "prometheus-metrics",

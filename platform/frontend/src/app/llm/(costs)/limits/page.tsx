@@ -14,7 +14,7 @@ import {
   Users,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { useSetCostsAction } from "@/app/llm/(costs)/layout";
 import { AgentIcon } from "@/components/agent-icon";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
@@ -495,14 +495,14 @@ export default function LimitsPage() {
             (row.original.cleanupInterval as LimitCleanupInterval | null) ??
             DEFAULT_LIMIT_CLEANUP_INTERVAL;
           return (
-            <div className="space-y-0.5">
-              <div>{CLEANUP_INTERVAL_LABELS[cleanupInterval]}</div>
-              <div className="text-xs text-muted-foreground">
-                {formatNextLimitReset(
-                  row.original.lastCleanup,
-                  cleanupInterval,
-                )}
+            <div className="space-y-1">
+              <div className="text-sm">
+                {CLEANUP_INTERVAL_LABELS[cleanupInterval]}
               </div>
+              <ResetCountdown
+                lastCleanup={row.original.lastCleanup}
+                cleanupInterval={cleanupInterval}
+              />
             </div>
           );
         },
@@ -515,21 +515,58 @@ export default function LimitsPage() {
         cell: ({ row }) => {
           const usage = getUsageStatus(row.original);
           return (
-            <div className="w-[180px]">
-              <Progress
-                value={Math.min(usage.percentage, 100)}
-                className={
-                  usage.status === "danger"
-                    ? "bg-red-100"
-                    : usage.status === "warning"
-                      ? "bg-orange-100"
-                      : undefined
-                }
-              />
-              <p className="mt-1 text-left text-xs text-muted-foreground">
-                {`${formatCurrencyWhole(usage.actualUsage)} / ${formatCurrencyWhole(usage.actualLimit)} (${usage.percentage.toFixed(1)}%)`}
-              </p>
-            </div>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <div className="w-[180px] cursor-default">
+                  <Progress
+                    value={Math.min(usage.percentage, 100)}
+                    className={
+                      usage.status === "danger"
+                        ? "bg-red-100"
+                        : usage.status === "warning"
+                          ? "bg-orange-100"
+                          : undefined
+                    }
+                  />
+                  <p className="mt-1 text-left text-xs text-muted-foreground">
+                    {`${formatCurrencyWhole(usage.actualUsage)} / ${formatCurrencyWhole(usage.actualLimit)} (${usage.percentage.toFixed(1)}%)`}
+                  </p>
+                </div>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="max-w-64 text-xs">
+                <div className="space-y-1">
+                  <div className="font-medium">
+                    {formatCurrencyWhole(usage.actualUsage)} of{" "}
+                    {formatCurrencyWhole(usage.actualLimit)} used
+                  </div>
+                  <div className="text-muted-foreground">
+                    {usage.percentage.toFixed(1)}% of limit consumed
+                  </div>
+                  {(() => {
+                    const cleanupInterval =
+                      (row.original.cleanupInterval as LimitCleanupInterval | null) ??
+                      DEFAULT_LIMIT_CLEANUP_INTERVAL;
+                    const target = isCalendarCleanupInterval(cleanupInterval)
+                      ? getNextCalendarResetDate(new Date(), cleanupInterval)
+                      : row.original.lastCleanup
+                        ? addCleanupInterval(
+                            new Date(row.original.lastCleanup),
+                            cleanupInterval,
+                          )
+                        : null;
+                    if (target && !Number.isNaN(target.getTime())) {
+                      const { text } = getCountdownParts(target);
+                      return (
+                        <div className="text-muted-foreground">
+                          Limit resets in {text}
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+              </TooltipContent>
+            </Tooltip>
           );
         },
       },
@@ -988,6 +1025,80 @@ function formatResetDate(date: Date): string {
     year:
       date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
   })}`;
+}
+
+function getCountdownParts(targetDate: Date): {
+  expired: boolean;
+  text: string;
+  urgent: boolean;
+} {
+  const now = Date.now();
+  const diff = targetDate.getTime() - now;
+  if (diff <= 0) {
+    return { expired: true, text: "Resetting…", urgent: true };
+  }
+  const totalSeconds = Math.floor(diff / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  let text: string;
+  if (days > 0) {
+    text = `${days}d ${hours}h`;
+  } else if (hours > 0) {
+    text = `${hours}h ${minutes}m`;
+  } else if (minutes > 0) {
+    text = `${minutes}m ${seconds}s`;
+  } else {
+    text = `${seconds}s`;
+  }
+  // Urgent when less than 1 hour remaining
+  const urgent = diff < 3_600_000;
+  return { expired: false, text, urgent };
+}
+
+function ResetCountdown({
+  lastCleanup,
+  cleanupInterval,
+}: {
+  lastCleanup: LimitData["lastCleanup"];
+  cleanupInterval: LimitCleanupInterval;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const targetDate = useMemo(() => {
+    if (isCalendarCleanupInterval(cleanupInterval)) {
+      return getNextCalendarResetDate(new Date(), cleanupInterval);
+    }
+    if (!lastCleanup) return null;
+    const d = addCleanupInterval(new Date(lastCleanup), cleanupInterval);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }, [lastCleanup, cleanupInterval, now]);
+
+  if (!targetDate) {
+    return (
+      <span className="text-xs text-muted-foreground">
+        Resets on next check
+      </span>
+    );
+  }
+
+  const { expired, text, urgent } = getCountdownParts(targetDate);
+
+  return (
+    <Badge
+      variant={urgent ? "destructive" : "secondary"}
+      className="text-xs font-mono tabular-nums"
+    >
+      {expired ? "Resetting…" : `in ${text}`}
+    </Badge>
+  );
 }
 
 function addCleanupInterval(
